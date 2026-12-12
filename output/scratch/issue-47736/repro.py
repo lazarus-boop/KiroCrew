@@ -171,6 +171,12 @@ def main() -> int:
     work = base / "work"
     for path in (home, crew_home, codex_home, work):
         path.mkdir(parents=True)
+    # codex-acp refuses session/new without a login.  A fabricated key is enough
+    # to read the session config; no model request is made.
+    (codex_home / "auth.json").write_text(
+        json.dumps({"OPENAI_API_KEY": "sk-not-a-real-key-" + "0" * 24}),
+        encoding="utf-8",
+    )
     env = {
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "HOME": str(home),
