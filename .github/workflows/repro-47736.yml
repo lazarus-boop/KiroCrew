@@ -2,6 +2,8 @@ name: Reproduce #47736 on macOS
 
 on:
   workflow_dispatch: {}
+  push:
+    branches: [test/47736-macos-seatbelt-repro]
 
 permissions:
   contents: read
