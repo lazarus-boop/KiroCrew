@@ -281,6 +281,22 @@ class TestTheMovedLaneIsTheSameLane:
         ):
             assert node_id in runs, f"{node_id} is no longer executed on real Darwin"
 
+    def test_the_codex_nested_sandbox_contract_is_asserted_by_name(self) -> None:
+        # A skip exits 0. This step runs only on real Darwin, so it must prove
+        # the one test passed rather than trust pytest's exit status.
+        steps = _load("platform-tests.yml")["jobs"]["backend-test-macos"]["steps"]
+        step = next(
+            s
+            for s in steps
+            if "test_codex_read_only_sandbox_cannot_nest_inside_crew_seatbelt"
+            in str(s.get("run", ""))
+        )
+        run = str(step["run"])
+        assert step["if"] == "${{ !cancelled() && matrix.group == 1 }}"
+        assert step["env"]["KIROCREW_E2E_REQUIRE"] == "1"
+        assert "set -o pipefail" in run
+        assert "1 passed" in run
+
     def test_platform_tests_never_runs_on_a_pull_request(self) -> None:
         # A `pull_request` trigger here would put the whole suite back in front of
         # every merge, which is the exact regression this file guards. The two
