@@ -1,0 +1,52 @@
+name: Reproduce #47736 on macOS
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  reproduce:
+    name: Codex read-only sandbox inside Kiro Crew's Seatbelt wrap
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+
+      - name: Install Kiro Crew and the reported Codex versions
+        run: |
+          uv venv --python "$(command -v python)" .venv
+          uv pip install --python .venv/bin/python -e .
+          npm install --prefix "$RUNNER_TEMP/kc-47736-node" \
+            @agentclientprotocol/codex-acp@2.13.0 \
+            @openai/codex@0.174.0
+
+      - name: Run the reproducer
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
+          CODEX_BIN: ${{ runner.temp }}/kc-47736-node/node_modules/.bin/codex
+          CODEX_ACP_ENTRY: ${{ runner.temp }}/kc-47736-node/node_modules/@agentclientprotocol/codex-acp/dist/index.js
+        run: |
+          .venv/bin/python output/scratch/issue-47736/repro.py \
+            --report "$RUNNER_TEMP/issue-47736-report.json"
+
+      - name: Upload the reproducer report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: issue-47736-report
+          path: ${{ runner.temp }}/issue-47736-report.json
+          if-no-files-found: warn
