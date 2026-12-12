@@ -1,0 +1,251 @@
+name: Tests 37559 (throwaway, Windows)
+
+# Throwaway run for kirodotdev/KiroCrew#37559, on a fork only. Never part of a
+# pull request. On windows-latest it runs the pull request's own backend test
+# files, the two ratchets, the facade guard and the rename-retry tests, with the
+# install and the pytest options ci.yml's Backend Tests (Windows) job uses for
+# changed files. A last step probes os.rename on a real Windows file system,
+# which those tests stand in for with a stub.
+
+on:
+  push:
+    branches: [ci/37559-windows-tests]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  own-tests:
+    name: Own tests and rename probe (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      KIROCREW_TMP_RESIDUE_STRICT: "1"
+      # The rename ratchet measures the change against the pull request's merge
+      # base, not against this branch's one extra commit.
+      RENAME_RATCHET_BASE: c9636c7b898b0fead02d9956c2763f9bca048268
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history: the ratchet reads each changed file at the merge base.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            setup.cfg
+
+      - name: Install dependencies
+        run: uv pip install --system -e ".[voice,desktop,otlp]" --group dev
+
+      - name: Run the pull request's own tests
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          echo "::remove-matcher owner=python::"
+          git cat-file -e "$RENAME_RATCHET_BASE^{commit}"
+          mem_mib=$(python -c "from kiro_crew.platform_compat import host_total_mib; print(host_total_mib(), end='')")
+          by_mem=$(( (mem_mib - 2048) / 1536 ))
+          WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
+          [ "$WORKERS" -ge 1 ] || WORKERS=1
+          echo "pytest workers: $WORKERS"
+          python -m pytest -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 \
+            -m "not ipv6_required and not real_venv" \
+            test/test_artifacts_read_stored.py \
+            test/test_artifacts_refactor_store_contract.py \
+            test/test_mate_config_publish.py \
+            test/test_mate_owned_config.py \
+            test/test_pinned_staging.py \
+            test/test_portability_bot_bindings.py \
+            test/test_portability_bot_crewmates.py \
+            test/test_portability_bot_export.py \
+            test/test_portability_bot_roster.py \
+            test/test_portability_bot_stores.py \
+            test/test_portability_bot_stores_kept.py \
+            test/test_portability_bot_stores_owner.py \
+            test/test_portability_bot_stores_record.py \
+            test/test_portability_bot_stores_retained.py \
+            test/test_portability_bot_stores_stage.py \
+            test/test_portability_bot_types.py \
+            test/test_portability_bots.py \
+            test/test_portability_bots_crewmate_table.py \
+            test/test_portability_bots_docs.py \
+            test/test_portability_bots_legacy_crew.py \
+            test/test_portability_bots_replace_members.py \
+            test/test_portability_bots_rollback_pages.py \
+            test/test_portability_bots_round_trip.py \
+            test/test_portability_facade.py \
+            test/test_portability_stream_bot_roster.py \
+            test/test_snapshot_members.py \
+            test/test_snapshot_memory_stores.py \
+            test/test_bounded_read_ratchet.py \
+            test/test_bare_rename_ratchet.py \
+            test/test_facade_mirror_guards.py \
+            test/test_atomic_write_rename_retry.py \
+            test/test_windows_replace_retry_sweep.py
+
+      - name: Probe os.rename on a real Windows file system
+        if: ${{ always() }}
+        shell: python
+        run: |
+          import os
+          import sys
+          import tempfile
+          import threading
+          import time
+          from pathlib import Path
+
+          from kiro_crew import atomic_write, platform_compat
+
+          if not platform_compat.IS_WINDOWS:
+              print("not Windows: nothing to probe")
+              sys.exit(0)
+
+          print("python", sys.version.split()[0], "windows", sys.getwindowsversion())
+          root = Path(tempfile.mkdtemp(prefix="probe-37559-"))
+          failures = []
+          notes = []
+          real_rename = os.rename
+          calls = []
+
+
+          def counted(src, dst):
+              calls.append((src, dst))
+              return real_rename(src, dst)
+
+
+          def describe(error):
+              if error is None:
+                  return "no error"
+              return f"{type(error).__name__} winerror={getattr(error, 'winerror', None)}"
+
+
+          def check(name, ok, detail):
+              print(("PASS " if ok else "FAIL ") + name + ": " + detail)
+              if not ok:
+                  failures.append(name)
+
+
+          def through_helper(src, dst):
+              # rename_with_retry over the real os.rename, counting its attempts.
+              calls.clear()
+              os.rename = counted
+              start = time.monotonic()
+              try:
+                  atomic_write.rename_with_retry(src, dst)
+                  error = None
+              except OSError as exc:
+                  error = exc
+              finally:
+                  os.rename = real_rename
+              return error, len(calls), time.monotonic() - start
+
+
+          def bare(src, dst):
+              try:
+                  real_rename(src, dst)
+              except OSError as exc:
+                  return exc
+              return None
+
+
+          # 1. A staged directory onto an existing directory (the store publish).
+          stage, store = root / "stage1", root / "store1"
+          stage.mkdir()
+          (stage / "record.json").write_text("staged", encoding="utf-8")
+          store.mkdir()
+          (store / "record.json").write_text("theirs", encoding="utf-8")
+          error, attempts, seconds = through_helper(stage, store)
+          kept = (store / "record.json").read_text(encoding="utf-8")
+          check(
+              "directory onto an existing directory is refused once, nothing replaced",
+              isinstance(error, FileExistsError) and attempts == 1 and kept == "theirs" and stage.is_dir(),
+              f"{describe(error)}, {attempts} attempt(s), {seconds:.3f}s, destination holds {kept!r}",
+          )
+
+          # 2. A staged file onto an existing file (the crewmate file publish).
+          staged, target = root / "staged2.json", root / "agent2.json"
+          staged.write_text("staged", encoding="utf-8")
+          target.write_text("theirs", encoding="utf-8")
+          error, attempts, seconds = through_helper(staged, target)
+          kept = target.read_text(encoding="utf-8")
+          check(
+              "file onto an existing file is refused once, nothing replaced",
+              isinstance(error, FileExistsError) and attempts == 1 and kept == "theirs" and staged.exists(),
+              f"{describe(error)}, {attempts} attempt(s), {seconds:.3f}s, destination holds {kept!r}",
+          )
+
+          # 3. A real sharing violation on a directory: a handle open on a file inside it.
+          stage, store = root / "stage3", root / "store3"
+          stage.mkdir()
+          (stage / "record.json").write_text("staged", encoding="utf-8")
+          handle = open(stage / "record.json", "rb")
+          refused = bare(stage, root / "bare3")
+          if isinstance(refused, PermissionError):
+              timer = threading.Timer(0.1, handle.close)
+              timer.start()
+              error, attempts, seconds = through_helper(stage, store)
+              timer.join()
+              landed = (store / "record.json").read_text(encoding="utf-8") if store.is_dir() else None
+              check(
+                  "directory with an open file inside is retried until the handle closes",
+                  error is None and attempts >= 2 and landed == "staged",
+                  f"bare rename: {describe(refused)}; helper: {describe(error)}, {attempts} attempt(s), {seconds:.3f}s",
+              )
+          else:
+              handle.close()
+              notes.append(f"directory with an open file inside: a bare rename gave {describe(refused)}, so no violation to retry")
+
+          # 4. A real sharing violation on a file: another handle open on the staged file.
+          staged, target = root / "staged4.json", root / "agent4.json"
+          staged.write_text("staged", encoding="utf-8")
+          handle = open(staged, "rb")
+          refused = bare(staged, root / "bare4.json")
+          if isinstance(refused, PermissionError):
+              timer = threading.Timer(0.1, handle.close)
+              timer.start()
+              error, attempts, seconds = through_helper(staged, target)
+              timer.join()
+              landed = target.read_text(encoding="utf-8") if target.exists() else None
+              check(
+                  "file with another handle open is retried until the handle closes",
+                  error is None and attempts >= 2 and landed == "staged",
+                  f"bare rename: {describe(refused)}; helper: {describe(error)}, {attempts} attempt(s), {seconds:.3f}s",
+              )
+          else:
+              handle.close()
+              notes.append(f"file with another handle open: a bare rename gave {describe(refused)}, so no violation to retry")
+
+          # 5. A violation that never clears: the helper gives up with the same error after every attempt.
+          staged, target = root / "staged5.json", root / "agent5.json"
+          staged.write_text("staged", encoding="utf-8")
+          handle = open(staged, "rb")
+          refused = bare(staged, root / "bare5.json")
+          if isinstance(refused, PermissionError):
+              error, attempts, seconds = through_helper(staged, target)
+              handle.close()
+              check(
+                  "file held for the whole window fails after every attempt, nothing published",
+                  isinstance(error, PermissionError)
+                  and attempts == atomic_write._REPLACE_MAX_ATTEMPTS
+                  and not target.exists()
+                  and staged.exists(),
+                  f"helper: {describe(error)}, {attempts} attempt(s), {seconds:.3f}s",
+              )
+          else:
+              handle.close()
+
+          # A case Windows did not refuse is reported, not failed: there was nothing to retry.
+          for note in notes:
+              print("::warning::" + note)
+          print(f"{len(failures)} failed, {len(notes)} not reproduced")
+          sys.exit(1 if failures else 0)
