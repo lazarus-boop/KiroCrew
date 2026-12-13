@@ -1,0 +1,56 @@
+name: Verify #47736 on macOS
+
+on:
+  push:
+    branches: [ci/47736-macos-verify]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Codex nested-sandbox regression on macos-15
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: false
+
+      - name: Install Kiro Crew
+        run: uv pip install --system -e ".[voice,desktop,otlp]" --group dev
+
+      - name: Install the reported Codex CLI from the lockfile
+        run: |
+          mkdir -p "$RUNNER_TEMP/codex-cli"
+          cp test/codex-sandbox/package.json test/codex-sandbox/package-lock.json \
+            "$RUNNER_TEMP/codex-cli/"
+          npm ci --prefix "$RUNNER_TEMP/codex-cli" --no-audit --no-fund \
+            --ignore-scripts --fetch-retries=3
+
+      - name: Run the Codex nested-sandbox regression test
+        env:
+          KIROCREW_E2E_REQUIRE: "1"
+          CODEX_BIN: ${{ runner.temp }}/codex-cli/node_modules/.bin/codex
+        run: |
+          set -o pipefail
+          echo "::remove-matcher owner=python::"
+          python -m pytest -q --no-cov \
+            test/test_codex_external_sandbox.py::test_codex_read_only_sandbox_cannot_nest_inside_crew_seatbelt \
+            | tee "$RUNNER_TEMP/codex-nested-sandbox.log"
+          grep -qE '(^|[^0-9])1 passed' "$RUNNER_TEMP/codex-nested-sandbox.log" || {
+            echo "::error::Codex nested-sandbox regression test did not PASS (skipped or not collected)"
+            exit 1
+          }
