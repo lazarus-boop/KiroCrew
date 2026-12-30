@@ -1,0 +1,72 @@
+name: Tests 48341 (throwaway, macOS)
+
+# Throwaway run for pull request 48341, on a fork only. Never part of a
+# pull request: this branch is the pull request's head plus this one file.
+#
+# own-tests runs the pull request's two test files, on its current head and on
+# the head before it. The earlier head had a test whose answer depended on the
+# host's git version (before 2.41, `git sparse-checkout check-rules` does not
+# exist), so its leg may fail and does not turn the run red.
+#
+# macos-suite is the project's own macOS lane, called as macos-on-demand.yml
+# calls it.
+
+on:
+  push:
+    branches: [ci/48341-macos-tests]
+
+permissions:
+  contents: read
+
+jobs:
+  own-tests:
+    name: The change's own tests on macos-15 (${{ matrix.name }})
+    runs-on: macos-15
+    timeout-minutes: 20
+    continue-on-error: ${{ matrix.earlier }}
+    strategy:
+      max-parallel: 2
+      fail-fast: false
+      matrix:
+        include:
+          - name: current head
+            ref: 4c857f35b4aeaa54f580d2d64387ee7c965864bf
+            earlier: false
+          - name: earlier head
+            ref: 2d5ee961c5e14d7e76dd86a1e66e431fd5271dcc
+            earlier: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: false
+
+      - name: Install dependencies
+        run: uv pip install --system -e ".[voice,desktop,otlp]" --group dev
+
+      - name: The commit, the system and its two gits
+        run: |
+          git rev-parse HEAD
+          sw_vers
+          /usr/bin/git --version
+          git --version
+
+      - name: Run the two test files
+        run: |
+          set -o pipefail
+          echo "::remove-matcher owner=python::"
+          python -m pytest -v -rs -n0 --no-cov --timeout=180 \
+            test/test_cli_update_small_mend.py \
+            test/test_frontend_build_interrupt.py
+
+  macos-suite:
+    name: The project's macOS suite
+    uses: ./.github/workflows/platform-tests.yml
